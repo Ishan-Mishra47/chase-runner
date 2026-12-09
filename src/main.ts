@@ -5,6 +5,22 @@ const hud = document.getElementById("hud")!;
 const loading = document.getElementById("loading")!;
 const pauseOverlay = document.getElementById("pause-overlay");
 const lockBtn = document.getElementById("lock-btn");
+const roleBtn = document.getElementById("role-btn");
+
+const isChaserRole = new URLSearchParams(location.search).get("role") === "chaser";
+if (roleBtn) {
+  roleBtn.textContent = isChaserRole ? "Switch to Runner POV" : "Switch to Hunter POV";
+  roleBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const url = new URL(location.href);
+    if (isChaserRole) {
+      url.searchParams.delete("role");
+    } else {
+      url.searchParams.set("role", "chaser");
+    }
+    location.href = url.toString();
+  });
+}
 
 const game = new Game(app, hud);
 

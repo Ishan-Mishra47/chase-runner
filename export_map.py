@@ -163,6 +163,8 @@ def _supported(cx, cy, z0, limit=0.6):
 def is_tile_candidate(o):
     if o.type != 'MESH' or not o.data.vertices:
         return False
+    if o.name.startswith("Runner_"):
+        return False
     bb = [o.matrix_world @ Vector(c) for c in o.bound_box]
     dx = max(b.x for b in bb) - min(b.x for b in bb)
     dy = max(b.y for b in bb) - min(b.y for b in bb)

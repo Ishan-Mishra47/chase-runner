@@ -11,6 +11,7 @@ import {
 import * as BufferGeometryUtils from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { MeshBVH } from "three-mesh-bvh";
 import { loadGLTF } from "../core/assets";
+import { TILE_COLOURS } from "../game/TileManager";
 import { applyPalette } from "./palette";
 
 /**
@@ -134,6 +135,231 @@ function addBoundaryWalls(geometries: BufferGeometry[]) {
   }
 }
 
+function isCharacterPlaceholder(obj: Object3D): boolean {
+  if (/^Prop_Runner(?:_|$)/i.test(obj.name)) return true;
+  if (!(obj as Mesh).isMesh) return false;
+  const mesh = obj as Mesh;
+  if (/^Runner_(?:Body|Hair|Face)\b/i.test(mesh.name)) return true;
+  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  return mats.some((m) => m && /^Char_(?:Body|Hair|Ink)\b/i.test(m.name));
+}
+
+/**
+ * Assign the 8 tile colours with 2D blue-noise spatial spacing so that:
+ *  1. Every local neighborhood has all 8 colours evenly represented.
+ *  2. Adjacent or overlapping tiles (such as dots resting on planters/mulch)
+ *     never receive the same colour.
+ *  3. Both standable prop tiles (>= 0.35 m) and tiny decorative dots (< 0.35 m)
+ *     maintain balanced global counts across the entire map.
+ */
+function assignTileColoursEvenly(tiles: TileRef[]): Map<Object3D, string> {
+  const assigned = new Map<Object3D, string>();
+  const nColours = TILE_COLOURS.length;
+  const box = new Box3();
+  const size = new Vector3();
+
+  interface TileEntry {
+    tile: TileRef;
+    x: number;
+    z: number;
+    isTinyDot: boolean;
+  }
+
+  const entries: TileEntry[] = tiles.map((tile) => {
+    box.setFromObject(tile.object).getSize(size);
+    return {
+      tile,
+      x: tile.centre.x,
+      z: tile.centre.z,
+      isTinyDot: Math.max(size.x, size.z) < 0.35,
+    };
+  });
+
+  // Spatial hash buckets of 16 m for O(1) nearby-tile lookup.
+  const bucketSize = 16;
+  const buckets = new Map<string, { x: number; z: number; c: number }[]>();
+  const cellCounts = new Map<string, number[]>();
+  const globalCounts = new Array<number>(nColours).fill(0);
+
+  const bKey = (bx: number, bz: number) => `${bx},${bz}`;
+  const cKey = (x: number, z: number) => `${Math.floor(x / 28)},${Math.floor(z / 28)}`;
+
+  const assignSubset = (subset: TileEntry[]) => {
+    // Process in fine 6 m row-major spatial order so neighborhoods fill coherently.
+    subset.sort((a, b) => {
+      const az = Math.floor(a.z / 6);
+      const bz = Math.floor(b.z / 6);
+      if (az !== bz) return az - bz;
+      return a.x - b.x;
+    });
+
+    const tierCounts = new Array<number>(nColours).fill(0);
+
+    for (let i = 0; i < subset.length; i++) {
+      const e = subset[i];
+      const bx = Math.floor(e.x / bucketSize);
+      const bz = Math.floor(e.z / bucketSize);
+
+      // Nearest squared distance from this tile to each already-placed colour.
+      const minDistSq = new Array<number>(nColours).fill(bucketSize * bucketSize * 4);
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const list = buckets.get(bKey(bx + dx, bz + dz));
+          if (!list) continue;
+          for (const nb of list) {
+            const d2 = (nb.x - e.x) ** 2 + (nb.z - e.z) ** 2;
+            if (d2 < minDistSq[nb.c]) minDistSq[nb.c] = d2;
+          }
+        }
+      }
+
+      const lk = cKey(e.x, e.z);
+      let lCounts = cellCounts.get(lk);
+      if (!lCounts) {
+        lCounts = new Array<number>(nColours).fill(0);
+        cellCounts.set(lk, lCounts);
+      }
+
+      const minTier = Math.min(...tierCounts);
+      const minLocal = Math.min(...lCounts);
+
+      // Score each colour: strongly prefer colours absent nearby & matching local/tier balance.
+      let bestC = 0;
+      let bestScore = -Infinity;
+      for (let c = 0; c < nColours; c++) {
+        // Keep tier counts strictly within ±2 of the minimum so global distribution stays even.
+        if (tierCounts[c] > minTier + 2) continue;
+        const dist = Math.sqrt(minDistSq[c]);
+        const localPenalty = (lCounts[c] - minLocal) * 6.0;
+        const tierPenalty = (tierCounts[c] - minTier) * 3.5;
+        const globalPenalty = (globalCounts[c] - Math.min(...globalCounts)) * 0.5;
+        const score = Math.min(dist, 24) - localPenalty - tierPenalty - globalPenalty;
+        if (score > bestScore) {
+          bestScore = score;
+          bestC = c;
+        }
+      }
+
+      const colour = TILE_COLOURS[bestC];
+      e.tile.colour = colour;
+      assigned.set(e.tile.object, colour);
+
+      tierCounts[bestC]++;
+      globalCounts[bestC]++;
+      lCounts[bestC]++;
+
+      const bk = bKey(bx, bz);
+      let bList = buckets.get(bk);
+      if (!bList) {
+        bList = [];
+        buckets.set(bk, bList);
+      }
+      bList.push({ x: e.x, z: e.z, c: bestC });
+    }
+  };
+
+  assignSubset(entries.filter((e) => !e.isTinyDot));
+  assignSubset(entries.filter((e) => e.isTinyDot));
+  return assigned;
+}
+
+/**
+ * Configure selective shadow casting (ground, roads, tree-shadow decals, and
+ * tiny <0.35 m ground dots don't cast shadows) and merge static non-tile meshes
+ * by material to slash WebGL draw calls while keeping Tile_* nodes intact.
+ */
+function optimizeSceneMeshes(scene: Group, tileObjects: Set<Object3D>) {
+  const isTileSubtree = (obj: Object3D) => {
+    for (let o: Object3D | null = obj; o; o = o.parent) {
+      if (tileObjects.has(o)) return true;
+    }
+    return false;
+  };
+
+  const bounds = new Box3();
+  const size = new Vector3();
+  const staticMeshes: Mesh[] = [];
+
+  scene.traverse((obj) => {
+    if (!(obj as Mesh).isMesh) return;
+    const mesh = obj as Mesh;
+    const info = resolve(mesh);
+    const tile = isTileSubtree(mesh);
+
+    let cast = true;
+    let receive = true;
+
+    if (info?.role === "Ground" || info?.role === "Road") {
+      cast = false;
+    } else if (info?.kind === "TreeShadow") {
+      cast = false;
+      receive = false;
+    } else if (tile) {
+      bounds.setFromObject(mesh).getSize(size);
+      if (Math.max(size.x, size.z) < 0.35 && size.y < 0.35) cast = false;
+    }
+
+    mesh.castShadow = cast;
+    mesh.receiveShadow = receive;
+
+    // Only batch single-material static scenery/buildings; leave Tile_* objects separate.
+    if (!tile && !Array.isArray(mesh.material) && mesh.material) {
+      staticMeshes.push(mesh);
+    }
+  });
+
+  type BatchBucket = {
+    mat: MeshStandardMaterial;
+    cast: boolean;
+    receive: boolean;
+    geoms: BufferGeometry[];
+  };
+  const buckets = new Map<string, BatchBucket>();
+
+  for (const mesh of staticMeshes) {
+    const mat = mesh.material as MeshStandardMaterial;
+    const key = `${mat.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}`;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { mat, cast: mesh.castShadow, receive: mesh.receiveShadow, geoms: [] };
+      buckets.set(key, bucket);
+    }
+
+    const g = mesh.geometry.clone();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    for (const attr of Object.keys(g.attributes)) {
+      if (attr !== "position" && attr !== "normal") g.deleteAttribute(attr);
+    }
+    if (!g.index) {
+      g.setIndex([...Array(g.attributes.position.count).keys()]);
+    }
+    g.applyMatrix4(mesh.matrixWorld);
+    bucket.geoms.push(g);
+
+    const parent = mesh.parent;
+    parent?.remove(mesh);
+    if (parent && parent !== scene && parent.children.length === 0 && !/^Spawn_/.test(parent.name)) {
+      parent.parent?.remove(parent);
+    }
+  }
+
+  const batchGroup = new Group();
+  batchGroup.name = "StaticBatches";
+  let mergedCount = 0;
+  for (const bucket of buckets.values()) {
+    const merged = BufferGeometryUtils.mergeGeometries(bucket.geoms, false);
+    bucket.geoms.forEach((g) => g.dispose());
+    if (!merged) continue;
+    const m = new Mesh(merged, bucket.mat);
+    m.castShadow = bucket.cast;
+    m.receiveShadow = bucket.receive;
+    m.name = `StaticBatch_${mergedCount++}`;
+    batchGroup.add(m);
+  }
+  scene.add(batchGroup);
+  console.info(`[map] batched ${staticMeshes.length} static meshes -> ${mergedCount} draw calls`);
+}
+
 export async function loadMap(
   url = "/models/map.glb",
   onProgress?: (f: number) => void,
@@ -141,13 +367,20 @@ export async function loadMap(
   const gltf = await loadGLTF(url, onProgress);
   const scene = gltf.scene as Group;
 
-  // This is a decorative character prop baked into the map, not the player.
-  // Remove every matching instance before gameplay data and collision are built.
-  const runnerProps: Object3D[] = [];
+  // Placeholder runner meshes were left at spawn points in the map export and
+  // most sub-meshes (Runner_Body/Hair/Face) were misclassified as Tile_*.
+  // Strip every matching prop/mesh before tiles and collision are built.
+  const charPlaceholders: Object3D[] = [];
   scene.traverse((obj) => {
-    if (/^Prop_Runner(?:_|$)/i.test(obj.name)) runnerProps.push(obj);
+    if (isCharacterPlaceholder(obj)) charPlaceholders.push(obj);
   });
-  for (const prop of runnerProps) prop.parent?.remove(prop);
+  for (const prop of charPlaceholders) {
+    const parent = prop.parent;
+    parent?.remove(prop);
+    if (parent && parent !== scene && parent.children.length === 0) {
+      parent.parent?.remove(parent);
+    }
+  }
 
   const tiles: TileRef[] = [];
   const spawns: SpawnRef[] = [];
@@ -197,6 +430,11 @@ export async function loadMap(
       info.kind !== "TreeShadow" &&
       !isPassableMesh(mesh)
     ) {
+      // Skip tiny decorative ground dots (<0.25 m) so player feet never snag in flowerbeds.
+      bounds.setFromObject(mesh).getSize(centre);
+      if (info.role === "Tile" && Math.max(centre.x, centre.z) < 0.25 && centre.y < 0.25) {
+        return;
+      }
       // Bake the world transform in — the merged mesh sits at the origin.
       const g = mesh.geometry.clone();
       g.applyMatrix4(mesh.matrixWorld);
@@ -230,11 +468,18 @@ export async function loadMap(
   collision.visible = false;
   collision.name = "MapCollision";
 
-  // The .glb has no colour data at all — rebuild it from the material names.
+  // Balance tile colours spatially across the map, then apply them to meshes.
+  const tileColourMap = assignTileColoursEvenly(tiles);
+
   applyPalette(scene, (obj) => {
-    const info = resolve(obj);
-    return info?.role === "Tile" ? info.kind.replace(/_\d+$/, "") : null;
+    for (let o: Object3D | null = obj; o; o = o.parent) {
+      const assigned = tileColourMap.get(o);
+      if (assigned) return assigned;
+    }
+    return null;
   });
+
+  optimizeSceneMeshes(scene, new Set(tiles.map((t) => t.object)));
 
   const tilesByColour = new Map<string, TileRef[]>();
   for (const t of tiles) {

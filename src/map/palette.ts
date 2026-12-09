@@ -1,4 +1,4 @@
-import { Box3, Color, Mesh, MeshStandardMaterial, Object3D, Vector3 } from "three";
+import { Color, Mesh, MeshStandardMaterial, Object3D } from "three";
 
 /**
  * The exported map carries no colour: every one of its 185 materials has
@@ -96,11 +96,58 @@ const RULES: [test: RegExp, colour: number][] = [
 ];
 
 const FALLBACK = 0xb0aca4;
-const PARK_BOUNDS = new Box3(
-  new Vector3(-45, -60, -Infinity),
-  new Vector3(45, 60, Infinity),
-);
-const OUTSIDE_PARK_BRIGHTNESS = 1.2;
+
+const GLASS_MATERIAL = /Window|WinGlass|ShopGlass|Car_Glass|Bus_Window|Louvre/i;
+const METAL_MATERIAL = /Steel|Bronze|MastBase|Railing|Pole|Shutter|Iron_Black/i;
+const PAINTED_VEHICLE = /Car_(Red|Blue|White|Tan|Silver|Dark)|Bus_Yellow/i;
+const WATER_SURFACE = /Water|Foam/i;
+const TITLE_GLOW = /ChampagneGold/i;
+const CREST_BRONZE = /Placeholder_Bronze/i;
+const FLUSH_DETAIL =
+  /Window|WinGlass|ShopGlass|WinLit|WinFrame|Shopfront|Sign|Shutter|ServiceDoor|Ledge|Trim|Cornice|Parapet|Louvre|LineWhite|Dot_White|Joint|ChampagneGold/i;
+
+function styleSceneryMaterial(m: MeshStandardMaterial) {
+  m.color = new Color(colourForMaterial(m.name));
+  m.emissive.setHex(0x000000);
+  m.emissiveIntensity = 1;
+  m.metalness = 0;
+
+  if (TITLE_GLOW.test(m.name)) {
+    // Make the "RANG CHASE" gate title outside the park glow warmly.
+    m.color = new Color(0xffe484);
+    m.emissive = new Color(0xffc93c);
+    m.emissiveIntensity = 2.6;
+    m.roughness = 0.25;
+    m.metalness = 0.4;
+  } else if (CREST_BRONZE.test(m.name)) {
+    m.emissive = new Color(0xffa833);
+    m.emissiveIntensity = 0.45;
+    m.roughness = 0.32;
+    m.metalness = 0.5;
+  } else if (WATER_SURFACE.test(m.name)) {
+    m.roughness = 0.08;
+    m.metalness = 0.1;
+  } else if (GLASS_MATERIAL.test(m.name)) {
+    m.roughness = 0.14;
+    m.metalness = 0.18;
+  } else if (METAL_MATERIAL.test(m.name)) {
+    m.roughness = 0.36;
+    m.metalness = 0.45;
+  } else if (PAINTED_VEHICLE.test(m.name)) {
+    m.roughness = 0.28;
+    m.metalness = 0.15;
+  } else {
+    m.roughness = 0.88;
+  }
+
+  // Bias thin architectural trims, windows, signs, and road markings forward
+  // in the depth buffer to prevent Z-fighting against flush wall/road planes.
+  if (FLUSH_DETAIL.test(m.name)) {
+    m.polygonOffset = true;
+    m.polygonOffsetFactor = -1;
+    m.polygonOffsetUnits = -1;
+  }
+}
 
 export function colourForMaterial(name: string): number {
   for (const [test, colour] of RULES) if (test.test(name)) return colour;
@@ -108,8 +155,8 @@ export function colourForMaterial(name: string): number {
 }
 
 /**
- * Rewrites every material in the map to a flat lit colour. Materials are shared
- * across thousands of nodes, so this touches each one once.
+ * Rewrites every material in the map to a calibrated PBR colour. Materials are
+ * shared across thousands of nodes, so this touches each one once.
  */
 export function applyPalette(root: Object3D, tileColourOf?: (o: Object3D) => string | null) {
   const seen = new Set<MeshStandardMaterial>();
@@ -118,40 +165,28 @@ export function applyPalette(root: Object3D, tileColourOf?: (o: Object3D) => str
     if (!mesh.isMesh) return;
     const tileColour = tileColourOf?.(mesh);
     if (tileColour) {
-      // Tiles carry their colour in the name, and tiles of different colours
-      // share materials — each tile needs its own material instance.
-      const src = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as
-        | MeshStandardMaterial
-        | undefined;
-      if (!src) return;
-      const own = src.clone();
-      own.color = new Color(colourForMaterial(`Tile_${tileColour}`));
-      if (!new Box3().setFromObject(mesh).intersectsBox(PARK_BOUNDS)) {
-        own.color.multiplyScalar(OUTSIDE_PARK_BRIGHTNESS);
-      }
-      own.roughness = 0.85;
-      own.metalness = 0;
-      mesh.material = own;
+      // Tiles carry their colour via runtime assignment and share source
+      // materials across differently coloured props — clone per tile mesh so
+      // colours stay uniform and recognisable everywhere on the map.
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const next = (mats as MeshStandardMaterial[]).map((src) => {
+        if (!src) return src;
+        const own = src.clone();
+        own.color = new Color(colourForMaterial(`Tile_${tileColour}`));
+        own.emissive.setHex(0x000000);
+        own.roughness = 0.82;
+        own.metalness = 0.02;
+        return own;
+      });
+      mesh.material = Array.isArray(mesh.material) ? next : next[0];
       return;
     }
-    const outsidePark = !new Box3().setFromObject(mesh).intersectsBox(PARK_BOUNDS);
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const next = (mats as MeshStandardMaterial[]).map((m) => {
       if (!m) return m;
-      if (outsidePark) {
-        const own = m.clone();
-        own.color = new Color(colourForMaterial(m.name)).multiplyScalar(
-          OUTSIDE_PARK_BRIGHTNESS,
-        );
-        own.roughness = 0.9;
-        own.metalness = 0;
-        return own;
-      }
       if (!seen.has(m)) {
         seen.add(m);
-        m.color = new Color(colourForMaterial(m.name));
-        m.roughness = 0.9;
-        m.metalness = 0;
+        styleSceneryMaterial(m);
       }
       return m;
     });

@@ -83,28 +83,59 @@ export class TileManager {
    * `valid_tile_count = ceil(active_players / max_players_per_tile)` — the tiles
    * are drawn from the chaser's colour only, and stay ordinary-looking: nothing
    * about a valid tile is highlighted (build plan §REVEAL).
+   *
+   * Picks spatially spaced tiles (preferring standable prop tiles >= 0.35 m
+   * over tiny 0.2 m flower dots) so valid tiles aren't all clustered in the park.
    */
   selectValidTiles(
     colour: TileColour,
     activePlayers: number,
     maxPerTile: number,
     rng: () => number = Math.random,
+    minDistance = 24,
   ): TileState[] {
     this.clearValid();
-    const pool = this.tiles.filter((t) => t.colour === colour);
+    const allColour = this.tiles.filter((t) => t.colour === colour);
+    const props = allColour.filter((t) => {
+      const sx = t.bounds.max.x - t.bounds.min.x - 0.3;
+      const sz = t.bounds.max.z - t.bounds.min.z - 0.3;
+      return Math.max(sx, sz) >= 0.35;
+    });
+    const pool = props.length >= Math.ceil(activePlayers / maxPerTile) ? props : allColour;
     const want = Math.min(pool.length, Math.ceil(activePlayers / maxPerTile));
 
-    // Partial Fisher-Yates: only `want` draws, and the pool is left untouched.
-    const idx = [...pool.keys()];
+    // Shuffle candidates first, then accept picks that respect minDistance.
+    const candidates = [...pool];
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+    }
+
     const picked: TileState[] = [];
-    for (let i = 0; i < want; i++) {
-      const j = i + Math.floor(rng() * (idx.length - i));
-      [idx[i], idx[j]] = [idx[j], idx[i]];
-      const tile = pool[idx[i]];
+    const minDistSq = minDistance * minDistance;
+    for (const tile of candidates) {
+      if (picked.length >= want) break;
+      const farEnough = picked.every((p) => {
+        const dx = p.centre.x - tile.centre.x;
+        const dz = p.centre.z - tile.centre.z;
+        return dx * dx + dz * dz >= minDistSq;
+      });
+      if (farEnough) picked.push(tile);
+    }
+
+    // Backfill remaining slots if the requested count exceeds spatial spacing.
+    if (picked.length < want) {
+      const chosen = new Set(picked);
+      for (const tile of candidates) {
+        if (picked.length >= want) break;
+        if (!chosen.has(tile)) picked.push(tile);
+      }
+    }
+
+    for (const tile of picked) {
       tile.isValid = true;
       tile.maxOccupants = maxPerTile;
       this.valid.add(tile);
-      picked.push(tile);
     }
     return picked;
   }
@@ -159,10 +190,16 @@ export class TileManager {
   /** Debug only — the real game must never mark valid tiles for the client. */
   debugHighlight(on: boolean) {
     for (const t of this.tiles) {
-      const mesh = t.object as Mesh & { material?: MeshStandardMaterial };
-      const m = mesh.material;
-      if (!m || !("emissive" in m)) continue;
-      m.emissive.setHex(on && t.isValid ? 0x333300 : 0x000000);
+      t.object.traverse((o) => {
+        const mesh = o as Mesh;
+        if (!mesh.isMesh) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats as MeshStandardMaterial[]) {
+          if (m && "emissive" in m) {
+            m.emissive.setHex(on && t.isValid ? 0x333300 : 0x000000);
+          }
+        }
+      });
     }
   }
 

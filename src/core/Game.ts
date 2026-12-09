@@ -7,6 +7,7 @@ import {
   HemisphereLight,
   Mesh,
   PCFSoftShadowMap,
+  PointLight,
   Scene,
   SRGBColorSpace,
   Vector3,
@@ -78,8 +79,8 @@ export class Game {
   }
 
   private addLights() {
-    this.scene.add(new HemisphereLight(0xdfefff, 0x50593f, 2.1));
-    const sun = new DirectionalLight(0xfff3e0, 1.5);
+    this.scene.add(new HemisphereLight(0xe4f1ff, 0x48523d, 1.45));
+    const sun = new DirectionalLight(0xfff5e4, 1.85);
     sun.position.set(60, 90, 40);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -90,9 +91,16 @@ export class Game {
     sun.shadow.camera.top = s;
     sun.shadow.camera.bottom = -s;
     sun.shadow.camera.far = 250;
-    sun.shadow.bias = -0.0008;
+    sun.shadow.bias = -0.0003;
+    // Normal bias prevents diagonal shadow acne on DoubleSide building faces.
+    sun.shadow.normalBias = 0.04;
     this.scene.add(sun, sun.target);
     this.sun = sun;
+
+    // Warm point light illuminating the "RANG CHASE" gate title outside the park.
+    const signGlow = new PointLight(0xffcf56, 18, 18, 1.5);
+    signGlow.position.set(0, 6.4, 61.5);
+    this.scene.add(signGlow);
   }
 
   private sun!: DirectionalLight;
@@ -104,34 +112,56 @@ export class Game {
     onProgress?.("map", 0);
     this.map = await loadMap("/models/map.glb", (f) => onProgress?.("map", f));
     this.scene.add(this.map.scene, this.map.collision);
-    this.map.scene.traverse((o) => {
-      if ((o as Mesh).isMesh) {
-        o.castShadow = true;
-        o.receiveShadow = true;
-      }
-    });
     this.physics.createMapCollider(this.map.collision.geometry);
 
     onProgress?.("character", 0);
+    const params = new URLSearchParams(location.search);
+    // ?role=chaser previews/switches directly to the hunter role & POV.
+    this.role = params.get("role") === "chaser" ? "chaser" : "runner";
     // ?char=… swaps the model without a rebuild, for comparing export settings.
-    const charUrl =
-      new URLSearchParams(location.search).get("char") ?? "/models/character_a.glb";
-    const asset = await loadCharacterAsset(charUrl);
+    const explicitChar = params.get("char");
+    let asset;
+    let applyRoleTint = true;
+    if (explicitChar) {
+      asset = await loadCharacterAsset(explicitChar);
+    } else if (this.role === "chaser") {
+      applyRoleTint = false;
+      asset = await loadCharacterAsset("/models/character_chaser.glb").catch(
+        (err) => {
+          applyRoleTint = true;
+          console.warn(
+            "Chaser model /models/character_chaser.glb not found; falling back to /models/character_a.glb",
+            err,
+          );
+          return loadCharacterAsset("/models/character_a.glb");
+        },
+      );
+    } else {
+      asset = await loadCharacterAsset("/models/character_a.glb");
+    }
     const character = new Character(asset);
-    // ?role=chaser previews the chaser look; roles are server-assigned later.
-    this.role =
-      new URLSearchParams(location.search).get("role") === "chaser"
-        ? "chaser"
-        : "runner";
-    character.setColours(
-      this.role === "chaser" ? CHASER_COLOURS : RUNNER_COLOURS[0],
-    );
+    if (applyRoleTint) {
+      character.setColours(
+        this.role === "chaser" ? CHASER_COLOURS : RUNNER_COLOURS[0],
+      );
+    }
     this.player = new PlayerController(character, this.physics);
     this.character = character;
     this.scene.add(this.player.object);
 
-    // Spawn in the wide-open park promenade where there are no benches or obstructions.
-    this.player.spawn(new Vector3(0, 2, 20));
+    if (this.role === "chaser") {
+      const chaserSpawn = this.map.spawns.find(
+        (s) => s.role === "chaser",
+      )?.position;
+      const spawnPos = chaserSpawn
+        ? new Vector3(chaserSpawn.x, chaserSpawn.y + 1.5, chaserSpawn.z)
+        : new Vector3(0, 1.5, 16);
+      this.player.spawn(spawnPos, 0);
+      this.cam.yaw = 0;
+    } else {
+      // Spawn in the wide-open park promenade where there are no benches or obstructions.
+      this.player.spawn(new Vector3(0, 2, 20));
+    }
     this.tiles = new TileManager(this.map);
     // Phase lengths are admin config; until the lobby UI exists they can be
     // overridden per-load (?scatter=2&settle=1&hunt=10) for testing.
@@ -225,9 +255,13 @@ export class Game {
 
     if (this.player) {
       this.cam.update(dt, this.player.object, this.map?.collision);
-      // Keep the shadow frustum with the player.
-      this.sun.target.position.copy(this.player.object.position);
-      this.sun.position.copy(this.player.object.position).add(new Vector3(60, 90, 40));
+      // Snap shadow camera target to shadow-map texel grid to stop edge shimmer on buildings.
+      const texel = 60 / 2048;
+      const sx = Math.round(this.player.object.position.x / texel) * texel;
+      const sy = Math.round(this.player.object.position.y / texel) * texel;
+      const sz = Math.round(this.player.object.position.z / texel) * texel;
+      this.sun.target.position.set(sx, sy, sz);
+      this.sun.position.set(sx + 60, sy + 90, sz + 40);
     }
 
     this.renderer.render(this.scene, this.cam.camera);

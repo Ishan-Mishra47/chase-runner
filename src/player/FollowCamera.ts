@@ -1,27 +1,24 @@
 import { Mesh, Object3D, PerspectiveCamera, Raycaster, Vector3 } from "three";
 
-/** Pitch stays inside this band so the view never leaves the overhead brief. */
-const PITCH_MIN = 0.25;
-const PITCH_MAX = 1.35;
+/** Prevent the camera from flipping upside down past zenith or dipping far underground. */
+const PITCH_MIN = -0.15;
+const PITCH_MAX = Math.PI / 2 - 0.05;
 /** Closest the occlusion test may put the camera to the player, in metres. */
-const MIN_PULL_IN = 2.0;
+const MIN_PULL_IN = 0.55;
 
 /**
- * Angled-overhead follow camera (README-MAP §1) with mouse control:
+ * Orbit follow camera with mouse control:
  *
- * - **drag** with either button to orbit (yaw + pitch)
+ * - **drag** with either button to orbit (360° yaw, clamped upright pitch)
  * - **click** to capture the pointer and look around freely; Esc releases
  * - **wheel** to zoom
- * - **Q/E** still turn without touching the mouse
- *
- * Pitch is clamped, so however the player pulls it around the map is still read
- * from above rather than over the shoulder.
+ * - **Q/E** turn horizontally without touching the mouse
  */
 export class FollowCamera {
   readonly camera: PerspectiveCamera;
   yaw = 0;
   distance = 7.5;
-  /** Radians below horizontal. Larger = more top-down. */
+  /** Vertical orbit angle in radians (clamped so it never flips upside down). */
   pitch = 0.72;
   /** Mouse look sensitivity, radians per pixel. */
   sensitivity = 0.005;
@@ -41,7 +38,8 @@ export class FollowCamera {
   private movedWhileDown = 0;
 
   constructor(private dom: HTMLElement) {
-    this.camera = new PerspectiveCamera(48, 1, 0.1, 600);
+    // Tight near/far range improves 24-bit depth precision on distant facades.
+    this.camera = new PerspectiveCamera(48, 1, 0.35, 420);
     this.camera.position.set(0, 6, 8);
 
     dom.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -150,6 +148,7 @@ export class FollowCamera {
       this.target.lerp(this.desiredTarget, k);
       this.camera.position.lerp(this.desired, k);
     }
+    this.camera.up.set(0, 1, 0);
     this.camera.lookAt(this.target);
   }
 }

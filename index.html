@@ -62,7 +62,14 @@
         pointer-events: none;
         transform: translate(-50%, 12px);
       }
-      #lock-btn {
+      .overlay-actions {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+      #lock-btn,
+      #role-btn {
         background: #2563eb;
         color: #ffffff;
         border: none;
@@ -73,6 +80,13 @@
         box-shadow: 0 4px 14px rgba(37, 99, 235, 0.4), 0 2px 4px rgba(0,0,0,0.2);
         transition: background 0.15s, transform 0.1s;
         letter-spacing: 0.02em;
+      }
+      #role-btn {
+        background: #dc2626;
+        box-shadow: 0 4px 14px rgba(220, 38, 38, 0.4), 0 2px 4px rgba(0,0,0,0.2);
+      }
+      #role-btn:hover {
+        background: #b91c1c;
       }
       #lock-btn:hover {
         background: #1d4ed8;
@@ -100,7 +114,10 @@
     <div id="app"></div>
     <div id="hud"></div>
     <div id="pause-overlay">
-      <button id="lock-btn">▶ Resume Game (Lock Cursor)</button>
+      <div class="overlay-actions">
+        <button id="lock-btn">▶ Resume Game (Lock Cursor)</button>
+        <button id="role-btn">Switch to Hunter POV</button>
+      </div>
       <div class="lock-hint">Click or press <kbd>Esc</kbd> to lock cursor · <kbd>Esc</kbd> to release</div>
     </div>
     <div id="loading">loading…</div>
