@@ -48,6 +48,8 @@ export interface GameMap {
   spawns: SpawnRef[];
   /** Merged static geometry for character collision. */
   collision: Mesh;
+  /** Lightweight geometry (buildings, ground, walls) for camera occlusion only. */
+  cameraCollision: Mesh;
   counts: Record<string, number>;
 }
 
@@ -92,6 +94,8 @@ const COLLIDES: ReadonlySet<MapRole> = new Set<MapRole>([
 ]);
 
 const WATER_MATERIAL = /water|foam/i;
+const DECAL_MATERIAL = /Joint|LineWhite|Dot_White|Track_Line|TreeShadow/i;
+const FLUSH_NO_SHADOW = /Window|WinGlass|ShopGlass|WinLit|SignText|LineWhite|Dot_White|Joint|Track_Line|TreeShadow/i;
 const TERRACE_MATERIAL = /roof|terrace|penthouse|pergola|louvre/i;
 const MAP_BOUNDS = {
   minX: -190,
@@ -105,7 +109,10 @@ function isPassableMesh(mesh: Mesh) {
   const names = materials
     .filter((m): m is MeshStandardMaterial => !!m)
     .map((m) => m.name);
-  return names.length > 0 && names.every((name) => WATER_MATERIAL.test(name));
+  return (
+    names.length > 0 &&
+    names.every((name) => WATER_MATERIAL.test(name) || DECAL_MATERIAL.test(name))
+  );
 }
 
 function isTerraceMesh(mesh: Mesh) {
@@ -289,7 +296,12 @@ function optimizeSceneMeshes(scene: Group, tileObjects: Set<Object3D>) {
     let cast = true;
     let receive = true;
 
-    if (info?.role === "Ground" || info?.role === "Road") {
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const allFlushNoShadow =
+      mats.length > 0 &&
+      mats.every((m) => m && FLUSH_NO_SHADOW.test((m as MeshStandardMaterial).name));
+
+    if (info?.role === "Ground" || info?.role === "Road" || allFlushNoShadow) {
       cast = false;
     } else if (info?.kind === "TreeShadow") {
       cast = false;
@@ -331,13 +343,17 @@ function optimizeSceneMeshes(scene: Group, tileObjects: Set<Object3D>) {
       if (attr !== "position" && attr !== "normal") g.deleteAttribute(attr);
     }
     if (!g.index) {
-      g.setIndex([...Array(g.attributes.position.count).keys()]);
+      const count = g.attributes.position.count;
+      const indices = new Uint32Array(count);
+      for (let i = 0; i < count; i++) indices[i] = i;
+      g.setIndex(Array.from(indices));
     }
     g.applyMatrix4(mesh.matrixWorld);
     bucket.geoms.push(g);
 
     const parent = mesh.parent;
     parent?.remove(mesh);
+    mesh.geometry.dispose();
     if (parent && parent !== scene && parent.children.length === 0 && !/^Spawn_/.test(parent.name)) {
       parent.parent?.remove(parent);
     }
@@ -353,9 +369,13 @@ function optimizeSceneMeshes(scene: Group, tileObjects: Set<Object3D>) {
     const m = new Mesh(merged, bucket.mat);
     m.castShadow = bucket.cast;
     m.receiveShadow = bucket.receive;
+    m.matrixAutoUpdate = false;
+    m.updateMatrix();
     m.name = `StaticBatch_${mergedCount++}`;
     batchGroup.add(m);
   }
+  batchGroup.matrixAutoUpdate = false;
+  batchGroup.updateMatrix();
   scene.add(batchGroup);
   console.info(`[map] batched ${staticMeshes.length} static meshes -> ${mergedCount} draw calls`);
 }
@@ -386,6 +406,7 @@ export async function loadMap(
   const spawns: SpawnRef[] = [];
   const counts: Record<string, number> = {};
   const collisionGeoms: BufferGeometry[] = [];
+  const camCollisionGeoms: BufferGeometry[] = [];
   const unmatched: string[] = [];
 
   const centre = new Vector3();
@@ -428,6 +449,7 @@ export async function loadMap(
       info &&
       (COLLIDES.has(info.role) || terrace) &&
       info.kind !== "TreeShadow" &&
+      !/(?:LaneMarkings|GateZebra)/i.test(info.kind) &&
       !isPassableMesh(mesh)
     ) {
       // Skip tiny decorative ground dots (<0.25 m) so player feet never snag in flowerbeds.
@@ -441,8 +463,23 @@ export async function loadMap(
       for (const attr of Object.keys(g.attributes)) {
         if (attr !== "position") g.deleteAttribute(attr);
       }
-      if (!g.index) g.setIndex([...Array(g.attributes.position.count).keys()]);
+      if (!g.index) {
+        const count = g.attributes.position.count;
+        const indices = new Uint32Array(count);
+        for (let i = 0; i < count; i++) indices[i] = i;
+        g.setIndex(Array.from(indices));
+      }
       collisionGeoms.push(g);
+      // Camera occlusion only needs large solid blockers — never thin poles,
+      // bollards, crates, bushes, or cars right beside the player.
+      if (
+        info.role === "Building" ||
+        info.role === "Ground" ||
+        info.kind === "Wall" ||
+        info.kind === "Gate"
+      ) {
+        camCollisionGeoms.push(g.clone());
+      }
     }
   });
 
@@ -466,7 +503,24 @@ export async function loadMap(
   );
   const collision = new Mesh(merged, new MeshStandardMaterial({ wireframe: true }));
   collision.visible = false;
+  collision.matrixAutoUpdate = false;
+  collision.updateMatrix();
   collision.name = "MapCollision";
+
+  const camMerged = camCollisionGeoms.length
+    ? BufferGeometryUtils.mergeGeometries(camCollisionGeoms, false)
+    : null;
+  camCollisionGeoms.forEach((g) => g.dispose());
+  if (camMerged) camMerged.boundsTree = new MeshBVH(camMerged);
+  const cameraCollision = camMerged
+    ? new Mesh(camMerged, new MeshStandardMaterial({ wireframe: true }))
+    : collision;
+  if (cameraCollision !== collision) {
+    cameraCollision.visible = false;
+    cameraCollision.matrixAutoUpdate = false;
+    cameraCollision.updateMatrix();
+    cameraCollision.name = "CameraCollision";
+  }
 
   // Balance tile colours spatially across the map, then apply them to meshes.
   const tileColourMap = assignTileColoursEvenly(tiles);
@@ -488,5 +542,5 @@ export async function loadMap(
     else tilesByColour.set(t.colour, [t]);
   }
 
-  return { scene, tiles, tilesByColour, spawns, collision, counts };
+  return { scene, tiles, tilesByColour, spawns, collision, cameraCollision, counts };
 }

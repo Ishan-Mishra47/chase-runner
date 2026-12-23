@@ -28,18 +28,20 @@ export class FollowCamera {
   private readonly target = new Vector3();
   private readonly desiredTarget = new Vector3();
   private readonly desired = new Vector3();
+  private readonly rayDir = new Vector3();
   private readonly ray = new Raycaster();
   private hasInitialized = false;
-  /** Eye level is ~0.75 m on a 1.20 m character — frame that, not the hair. */
-  private readonly eyeHeight = 0.75;
+  private smoothedDist = 7.5;
+  /** Eye level is ~0.75 m on a 1.20 m runner, slightly higher on taller hunter. */
+  eyeHeight = 0.75;
   private dragging = false;
   private locked = false;
   /** A drag must not also count as the click that grabs the pointer. */
   private movedWhileDown = 0;
 
   constructor(private dom: HTMLElement) {
-    // Tight near/far range improves 24-bit depth precision on distant facades.
-    this.camera = new PerspectiveCamera(48, 1, 0.35, 420);
+    // Balanced near/far range improves 24-bit depth precision while trimming far overdraw.
+    this.camera = new PerspectiveCamera(48, 1, 0.35, 190);
     this.camera.position.set(0, 6, 8);
 
     dom.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -97,8 +99,13 @@ export class FollowCamera {
     return this.locked;
   }
 
+  setRenderDistance(far: number) {
+    this.camera.far = far + 25;
+    this.camera.updateProjectionMatrix();
+  }
+
   resize(w: number, h: number) {
-    this.camera.aspect = w / h;
+    this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
   }
 
@@ -122,22 +129,34 @@ export class FollowCamera {
       this.desiredTarget.z + Math.cos(this.yaw) * horiz,
     );
 
-    // Pull in if a building is in the way, so the player never gets occluded.
+    // Pull in smoothly only when solid architecture blocks the view.
+    let targetDist = this.distance;
     if (collider) {
-      const dir = this.desired.clone().sub(this.desiredTarget);
-      const len = dir.length();
-      this.ray.set(this.desiredTarget, dir.divideScalar(len));
-      this.ray.far = len;
-      const hit = this.ray.intersectObject(collider, false)[0];
-      // Never pull in closer than MIN_PULL_IN: a canopy directly overhead would
-      // otherwise put the camera inside the player's own head, which reads as a
-      // broken frame. Clipping through a thin object is the better failure.
-      if (hit && hit.distance > MIN_PULL_IN) {
-        this.desired
-          .copy(hit.point)
-          .addScaledVector(this.ray.ray.direction, -0.35);
+      this.rayDir.copy(this.desired).sub(this.desiredTarget);
+      const len = this.rayDir.length();
+      if (len > 1e-4) {
+        this.rayDir.divideScalar(len);
+        this.ray.set(this.desiredTarget, this.rayDir);
+        this.ray.far = len;
+        const hit = this.ray.intersectObject(collider, false)[0];
+        if (hit && hit.distance > MIN_PULL_IN) {
+          targetDist = Math.max(MIN_PULL_IN, hit.distance - 0.35);
+        }
       }
     }
+    if (!this.hasInitialized) {
+      this.smoothedDist = targetDist;
+    } else {
+      // Pull in rapidly when blocked, ease back out smoothly when clear.
+      const rate = targetDist < this.smoothedDist ? 24 : 10;
+      this.smoothedDist += (targetDist - this.smoothedDist) * (1 - Math.exp(-rate * dt));
+    }
+    const sHoriz = Math.cos(this.pitch) * this.smoothedDist;
+    this.desired.set(
+      this.desiredTarget.x + Math.sin(this.yaw) * sHoriz,
+      this.desiredTarget.y + Math.sin(this.pitch) * this.smoothedDist,
+      this.desiredTarget.z + Math.cos(this.yaw) * sHoriz,
+    );
 
     if (!this.hasInitialized) {
       this.hasInitialized = true;

@@ -28,10 +28,15 @@ export class Input {
       this.down.delete(k);
       this.downSeq.delete(k);
     });
-    window.addEventListener("blur", () => {
+    const clearAll = () => {
       this.down.clear();
       this.downSeq.clear();
+      this.pressedThisFrame.clear();
       this.jumpBufferedUntil = 0;
+    };
+    window.addEventListener("blur", clearAll);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) clearAll();
     });
   }
 

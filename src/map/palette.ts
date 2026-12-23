@@ -1,4 +1,4 @@
-import { Color, Mesh, MeshStandardMaterial, Object3D } from "three";
+import { Color, DoubleSide, FrontSide, Mesh, MeshStandardMaterial, Object3D } from "three";
 
 /**
  * The exported map carries no colour: every one of its 185 materials has
@@ -43,6 +43,12 @@ const RULES: [test: RegExp, colour: number][] = [
   [/Water_Foam|Foam/i, 0xeaf4f7],
   [/Water/i, 0x4f8fb0],
 
+  // --- planting (keep above generic `Canopy` awning rule!) -----------------
+  [/Tree_CanopyLight/i, 0x7cb342],
+  [/Tree_CanopyMid/i, 0x4d8b3b],
+  [/Placeholder_Canopy(?!Shadow)/i, 0x3f7836],
+  [/PalmCoconut/i, 0x5c3a21],
+
   // --- buildings ----------------------------------------------------------
   [/Wall_Tan|Wall_Warm|Coursing|BaseCourse/i, 0xc4a984],
   [/Wall_Grey|Wall_DarkGray|Parapet|Ledge|StoneTrim|Cornice/i, 0x9c9a94],
@@ -50,19 +56,27 @@ const RULES: [test: RegExp, colour: number][] = [
   [/Roof_Shingle/i, 0x7d4a3a],
   [/Roof_Pink/i, 0xc98a92],
   [/RoofGreen|RoofPlanter|PlanterGreen|Pergola|Hedge|Shrub|Plant/i, 0x4f7c46],
-  [/Window|WinGlass|ShopGlass|Glass|Louvre/i, 0x8fb6cc],
-  [/WinLit|Sconce|Lamp_Head|LampHead|Floodlight|Fixture|BollardLit/i, 0xffe9b0],
+  [/Window|WinGlass|ShopGlass|Glass|Louvre/i, 0x6c96b2],
+  [/WinLit/i, 0x99bcd2],
+  [/Sconce|Lamp_Head|LampHead|Floodlight|Fixture|BollardLit/i, 0xffe9b0],
   [/WinFrame|Shopfront|Canopy(?!Shadow)|SignBand|Frame/i, 0x8a7f72],
   [/Sign_Red/i, 0xcf3b34],
   [/Sign_Blu/i, 0x3667b8],
   [/Sign_Ylw|Flag_Yellow|Slide_Yellow|Rung_Yellow|Sail_Yellow/i, 0xe8c341],
   [/Sign_Org|Sail_Orange/i, 0xdd8235],
+  [/BldgB_SignText/i, 0xc8c2b6],
   [/SignText|Banner_Black|Iron_Black|Rubber_Black|Ink/i, 0x24262a],
   [/ServiceDoor|Shutter/i, 0x74797e],
 
   // --- vehicles and street furniture --------------------------------------
   [/Car_Tyre/i, 0x22242a],
-  [/Car_Glass|Bus_Window/i, 0x9dbccd],
+  [/Car_Glass|Bus_Window|BusStop_Glass/i, 0x9dbccd],
+  [/Car_Rim/i, 0xbec3c9],
+  [/Car_Chrome/i, 0xd8dde3],
+  [/Car_Headlight/i, 0xfff5cc],
+  [/Car_Taillight/i, 0xc92a2a],
+  [/Car_Amber/i, 0xf2991c],
+  [/Car_Trim/i, 0x26292e],
   [/Car_Blue|Tower_Blue|Sail_Blue/i, 0x2f5fb0],
   [/Car_Red|Slide_Red|PlayEdge_Red|SignalRed|Hold_Red/i, 0xc4382f],
   [/Car_White/i, 0xe6e6e6],
@@ -71,11 +85,16 @@ const RULES: [test: RegExp, colour: number][] = [
   [/Car_Dark/i, 0x3a3f47],
   [/Bus_Yellow/i, 0xe3b02c],
   [/Bus_Trim|BusStop_Frame|BusStop_Roof|Railing|Bollard|Pole|Grate|Bin/i, 0x565b61],
+  [/Bench_Teak/i, 0x8c5b36],
+  [/Crate_Trim/i, 0x5b3c22],
   [/SignalGreen|Hold_Green|Spinner_Green|Cushion_ForestGreen/i, 0x3f9a4a],
   [/SignalAmber/i, 0xe0a02a],
   [/SignalHousing|Dumpster|BinLid|Pipe|Crate/i, 0x4a5057],
 
   // --- planting -----------------------------------------------------------
+  [/Tree_CanopyLight/i, 0x7cb342],
+  [/Tree_CanopyMid/i, 0x4d8b3b],
+  [/PalmCoconut/i, 0x5c3a21],
   [/Leaf|Canopy|BushShade_1/i, 0x4e7f3e],
   [/BushShade_2/i, 0x568a45],
   [/BushShade_3/i, 0x5f954c],
@@ -92,19 +111,28 @@ const RULES: [test: RegExp, colour: number][] = [
   [/Hold_Blue/i, 0x3566c4],
   [/Char_Hair/i, 0x2b2320],
   [/Char_Body/i, 0xe8c3a0],
+  [/Rider_Horse/i, 0x9c5a3c],
+  [/Rider_Car/i, 0xd6453a],
+  [/Rider_Duck/i, 0xf2c94c],
   [/Rider_/i, 0xc98f5a],
 ];
 
 const FALLBACK = 0xb0aca4;
 
-const GLASS_MATERIAL = /Window|WinGlass|ShopGlass|Car_Glass|Bus_Window|Louvre/i;
-const METAL_MATERIAL = /Steel|Bronze|MastBase|Railing|Pole|Shutter|Iron_Black/i;
+const GLASS_MATERIAL = /Window|WinGlass|WinLit|ShopGlass|Car_Glass|Bus_Window|BusStop_Glass|Louvre/i;
+const METAL_MATERIAL = /Steel|Bronze|MastBase|Railing|Pole|Shutter|Iron_Black|Car_Rim|Car_Chrome/i;
 const PAINTED_VEHICLE = /Car_(Red|Blue|White|Tan|Silver|Dark)|Bus_Yellow/i;
+const VEHICLE_HEADLIGHT = /Car_Headlight/i;
+const VEHICLE_TAILLIGHT = /Car_Taillight/i;
+const VEHICLE_AMBER = /Car_Amber/i;
 const WATER_SURFACE = /Water|Foam/i;
 const TITLE_GLOW = /ChampagneGold/i;
 const CREST_BRONZE = /Placeholder_Bronze/i;
+const THIN_TWO_SIDED = /PalmFrond|Flag|Sail|Leaf|Canopy|Shrub|Plant|Bush|Glass|Window|Louvre/i;
+const FLUSH_TEXT = /SignText|ChampagneGold/i;
+const FLUSH_GLASS = /Window|WinGlass|ShopGlass|WinLit/i;
 const FLUSH_DETAIL =
-  /Window|WinGlass|ShopGlass|WinLit|WinFrame|Shopfront|Sign|Shutter|ServiceDoor|Ledge|Trim|Cornice|Parapet|Louvre|LineWhite|Dot_White|Joint|ChampagneGold/i;
+  /WinFrame|Shopfront|Sign|Shutter|ServiceDoor|Ledge|Trim|Cornice|Parapet|Louvre|LineWhite|Dot_White|Joint/i;
 
 function styleSceneryMaterial(m: MeshStandardMaterial) {
   m.color = new Color(colourForMaterial(m.name));
@@ -124,12 +152,33 @@ function styleSceneryMaterial(m: MeshStandardMaterial) {
     m.emissiveIntensity = 0.45;
     m.roughness = 0.32;
     m.metalness = 0.5;
+  } else if (VEHICLE_HEADLIGHT.test(m.name)) {
+    m.emissive = new Color(0xfff1b8);
+    m.emissiveIntensity = 0.85;
+    m.roughness = 0.18;
+    m.metalness = 0.1;
+  } else if (VEHICLE_TAILLIGHT.test(m.name)) {
+    m.emissive = new Color(0xd62828);
+    m.emissiveIntensity = 0.55;
+    m.roughness = 0.22;
+    m.metalness = 0.08;
+  } else if (VEHICLE_AMBER.test(m.name)) {
+    m.emissive = new Color(0xf49d1a);
+    m.emissiveIntensity = 0.45;
+    m.roughness = 0.24;
+    m.metalness = 0.08;
   } else if (WATER_SURFACE.test(m.name)) {
     m.roughness = 0.08;
     m.metalness = 0.1;
   } else if (GLASS_MATERIAL.test(m.name)) {
     m.roughness = 0.14;
     m.metalness = 0.18;
+  } else if (/Car_Chrome/i.test(m.name)) {
+    m.roughness = 0.16;
+    m.metalness = 0.88;
+  } else if (/Car_Rim/i.test(m.name)) {
+    m.roughness = 0.28;
+    m.metalness = 0.72;
   } else if (METAL_MATERIAL.test(m.name)) {
     m.roughness = 0.36;
     m.metalness = 0.45;
@@ -141,12 +190,24 @@ function styleSceneryMaterial(m: MeshStandardMaterial) {
   }
 
   // Bias thin architectural trims, windows, signs, and road markings forward
-  // in the depth buffer to prevent Z-fighting against flush wall/road planes.
-  if (FLUSH_DETAIL.test(m.name)) {
+  // in the depth buffer with tiered priority to prevent Z-fighting.
+  if (FLUSH_TEXT.test(m.name)) {
+    m.polygonOffset = true;
+    m.polygonOffsetFactor = -3;
+    m.polygonOffsetUnits = -3;
+  } else if (FLUSH_GLASS.test(m.name)) {
+    m.polygonOffset = true;
+    m.polygonOffsetFactor = -2;
+    m.polygonOffsetUnits = -2;
+  } else if (FLUSH_DETAIL.test(m.name)) {
     m.polygonOffset = true;
     m.polygonOffsetFactor = -1;
     m.polygonOffsetUnits = -1;
   }
+
+  // Avoid double-sided self-shadow acne on solid meshes; keep DoubleSide only
+  // for thin open sheets (palm fronds, sails, flags, foliage).
+  m.shadowSide = THIN_TWO_SIDED.test(m.name) ? DoubleSide : FrontSide;
 }
 
 export function colourForMaterial(name: string): number {
@@ -160,22 +221,30 @@ export function colourForMaterial(name: string): number {
  */
 export function applyPalette(root: Object3D, tileColourOf?: (o: Object3D) => string | null) {
   const seen = new Set<MeshStandardMaterial>();
+  // Pool tile materials purely by (assigned colour, face culling side) so all
+  // 2,110 tiles share just ~8–16 materials instead of ~2,600 clones!
+  const tileMatPool = new Map<string, MeshStandardMaterial>();
   root.traverse((obj) => {
     const mesh = obj as Mesh;
     if (!mesh.isMesh) return;
     const tileColour = tileColourOf?.(mesh);
     if (tileColour) {
-      // Tiles carry their colour via runtime assignment and share source
-      // materials across differently coloured props — clone per tile mesh so
-      // colours stay uniform and recognisable everywhere on the map.
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       const next = (mats as MeshStandardMaterial[]).map((src) => {
         if (!src) return src;
-        const own = src.clone();
-        own.color = new Color(colourForMaterial(`Tile_${tileColour}`));
-        own.emissive.setHex(0x000000);
-        own.roughness = 0.82;
-        own.metalness = 0.02;
+        const key = `${tileColour}|${src.side}`;
+        let own = tileMatPool.get(key);
+        if (!own) {
+          own = new MeshStandardMaterial({
+            name: `TileMat_${tileColour}`,
+            color: new Color(colourForMaterial(`Tile_${tileColour}`)),
+            roughness: 0.82,
+            metalness: 0.02,
+            side: src.side,
+            shadowSide: FrontSide,
+          });
+          tileMatPool.set(key, own);
+        }
         return own;
       });
       mesh.material = Array.isArray(mesh.material) ? next : next[0];

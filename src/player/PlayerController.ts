@@ -36,6 +36,7 @@ export class PlayerController {
   private jumpAnimationActive = false;
   private verticalVelocity = 0;
   private coyoteTimer = 0;
+  private readonly spawnPoint = new Vector3(0, 2, 20);
 
   private body: RAPIER.RigidBody;
   private collider: RAPIER.Collider;
@@ -59,6 +60,7 @@ export class PlayerController {
   }
 
   spawn(position: Vector3, facing = 0) {
+    this.spawnPoint.copy(position);
     this.prevPosition.copy(position);
     this.currentPosition.copy(position);
     this.object.position.copy(position);
@@ -144,7 +146,7 @@ export class PlayerController {
       this.coyoteTimer = 0;
       this.jumpAnimationActive = true;
       this.controller.disableSnapToGround();
-      this.character.play("Jump", 0.04);
+      this.character.play("Jump", 0.04, !isFirst);
     }
 
     // Apply gravity
@@ -169,6 +171,14 @@ export class PlayerController {
       y: currentTranslation.y + computedMovement.y,
       z: currentTranslation.z + computedMovement.z,
     };
+    if (
+      !Number.isFinite(newTranslation.x) ||
+      !Number.isFinite(newTranslation.y) ||
+      !Number.isFinite(newTranslation.z)
+    ) {
+      this.spawn(this.spawnPoint, this.facing);
+      return;
+    }
     this.body.setTranslation(newTranslation, true);
 
     // Sync Three.js character object position
@@ -212,9 +222,9 @@ export class PlayerController {
 
     this.updateAnimation(wantsMove, backing, input.sprint);
 
-    // Fell through the world guard
+    // Fell through the world guard — return to this role's spawn point
     if (this.object.position.y < -25) {
-      this.spawn(new Vector3(0, 2, 20), this.facing);
+      this.spawn(this.spawnPoint, this.facing);
     }
   }
 

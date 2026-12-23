@@ -156,13 +156,16 @@ export class Character {
     });
   }
 
-  play(name: string, fade = 0.18) {
-    if (this.currentName === name) return;
+  play(name: string, fade = 0.18, force = false) {
+    if (!force && this.currentName === name) return;
     const next = this.actions.get(name);
     if (!next) return;
     next.reset().setEffectiveWeight(1).play();
-    if (this.current && fade > 0) this.current.crossFadeTo(next, fade, false);
-    else if (this.current) this.current.stop();
+    if (this.current && this.current !== next && fade > 0) {
+      this.current.crossFadeTo(next, fade, false);
+    } else if (this.current && this.current !== next) {
+      this.current.stop();
+    }
     this.current = next;
     this.currentName = name;
   }

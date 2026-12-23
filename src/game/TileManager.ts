@@ -187,6 +187,38 @@ export class TileManager {
     for (const t of this.valid) t.occupants.delete(playerId);
   }
 
+  private readonly lastCullOrigin = new Vector3(Infinity, Infinity, Infinity);
+  private readonly cullVisibility: boolean[] = [];
+
+  /**
+   * Hide tiles well beyond the active fog horizon with a hysteresis band
+   * (hide past `maxDist`, re-show inside `maxDist - 20`) so props and their
+   * shadows never flicker or pop visibly near the view boundary.
+   */
+  updateCulling(origin: Vector3, maxDist: number, force = false) {
+    if (!force) {
+      const movedX = origin.x - this.lastCullOrigin.x;
+      const movedZ = origin.z - this.lastCullOrigin.z;
+      if (movedX * movedX + movedZ * movedZ < 16) return; // re-evaluate every >= 4 m moved
+    }
+    this.lastCullOrigin.copy(origin);
+    const hideSq = maxDist * maxDist;
+    const showDist = Math.max(0, maxDist - 20);
+    const showSq = showDist * showDist;
+    for (let i = 0; i < this.tiles.length; i++) {
+      const t = this.tiles[i];
+      const dx = t.centre.x - origin.x;
+      const dz = t.centre.z - origin.z;
+      const dSq = dx * dx + dz * dz;
+      const wasVisible = this.cullVisibility[i] ?? true;
+      const nextVisible = wasVisible ? dSq <= hideSq : dSq <= showSq;
+      if (nextVisible !== wasVisible || force) {
+        this.cullVisibility[i] = nextVisible;
+        t.object.visible = nextVisible;
+      }
+    }
+  }
+
   /** Debug only — the real game must never mark valid tiles for the client. */
   debugHighlight(on: boolean) {
     for (const t of this.tiles) {
